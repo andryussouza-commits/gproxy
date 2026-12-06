@@ -1,0 +1,27 @@
+GProxy - Proxy Automático Leve (SOCKS5)
+========================================
+
+O GProxy monitora os clientes (processos .exe) abertos no PC, atribui proxies SOCKS5
+por executável e fecha o .exe se o proxy não conectar ou cair.
+
+REGRAS POR EXECUTÁVEL (.exe)
+Você pode criar regras independentes para cada jogo/programa, por exemplo:
+- ragnarok.exe / Ragexe.exe:
+  * Coloque 1 proxy na lista e escolha "Compartilhar / Distribuir" ou "Mesmo proxy para todo este .exe".
+  * Todos os 3 clientes abertos desse .exe usarão esse mesmo IP.
+- aoin2.exe:
+  * Clique em "+ Adicionar .exe", digite aoin2.exe.
+  * Coloque 3 proxies na lista e escolha "Exclusivo (1 proxy diferente por cliente)" ou "Compartilhar / Distribuir".
+  * Os 3 clientes abertos de aoin2.exe receberão 3 proxies diferentes (1 cada).
+
+RECURSOS PRINCIPAIS
+- Detecção automática de clientes novos e clientes já abertos.
+- Fecha o .exe automaticamente e derruba a conexão TCP se o proxy falhar ou cair.
+- Monitor contínuo de saúde dos proxies em uso + TCP Keep-Alive do kernel.
+- Leve (~600 KB em disco, baixo consumo de CPU e memória RAM) com modo bandeja.
+
+COMO USAR
+1. Execute o GProxy.exe como Administrador (necessário para o driver WinDivert).
+2. Selecione ou adicione o executável em "Regras por executável (.exe)".
+3. Cole os proxies SOCKS5 daquele executável (ex: host:porta:usuario:senha), escolha o Modo IP e clique em "Salvar Regra".
+4. Abra seus clientes normalmente.

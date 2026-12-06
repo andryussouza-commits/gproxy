@@ -1,0 +1,5 @@
+GProxy.json
+GProxy.log
+GProxy.log.*
+*.exe
+src/src.rar

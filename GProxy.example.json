@@ -1,0 +1,20 @@
+{
+  "ModoAtribuicao": null,
+  "Processos": null,
+  "Proxies": null,
+  "FecharSeFalharOuCair": true,
+  "VincularClientesJaAbertos": true,
+  "MonitorarSaude": false,
+  "IntervaloSaudeSeg": 8,
+  "IniciarMinimizado": false,
+  "IniciarComWindows": false,
+  "Regras": [
+    {
+      "Processo": "Ragexe.exe",
+      "Modo": "MesmoPorExe",
+      "Proxies": [
+        "127.0.0.1:1080:usuario:senha"
+      ]
+    }
+  ]
+}
