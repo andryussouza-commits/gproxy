@@ -14,7 +14,7 @@ namespace GProxy.Motor
     {
         private const ushort PortaBase = 34567;
         private const int MaxTentativasPorta = 100;
-        private const int TimeoutConexaoProxyMs = 10000;
+        private const int TimeoutConexaoProxyMs = 12000;
         private const int TamanhoBuffer = 16 * 1024;
         private const int MaxBuffersPool = 24;
 
@@ -158,7 +158,7 @@ namespace GProxy.Motor
                 Interlocked.Increment(ref instancia.ConexoesAtivas);
 
                 ProxyCfg proxy = instancia.ProxyAtual;
-                using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctGlobal, instancia.Cts.Token))
+                using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctGlobal, instancia.ObterTokenAtivo()))
                 {
                     CancellationToken ct = linkedCts.Token;
                     try
@@ -171,18 +171,27 @@ namespace GProxy.Motor
 
                             using (ctConn.Register(delegate() { try { upstream.Close(); } catch { } }))
                             {
-                                Task connectTask = upstream.ConnectAsync(proxy.Host, proxy.Porta);
-                                Task delayTask = Task.Delay(TimeoutConexaoProxyMs, ctConn);
-                                Task terminou = await Task.WhenAny(connectTask, delayTask).ConfigureAwait(false);
-                                if (terminou != connectTask)
-                                    throw new TimeoutException("Timeout conectando ao proxy " + proxy.Chave);
-                                await connectTask.ConfigureAwait(false);
+                                try
+                                {
+                                    Task connectTask = upstream.ConnectAsync(proxy.Host, proxy.Porta);
+                                    Task delayTask = Task.Delay(TimeoutConexaoProxyMs, ctConn);
+                                    Task terminou = await Task.WhenAny(connectTask, delayTask).ConfigureAwait(false);
+                                    if (terminou != connectTask)
+                                        throw new TimeoutException("Timeout conectando ao proxy " + proxy.Chave);
+                                    await connectTask.ConfigureAwait(false);
 
-                                // TCP Keep-Alive a cada 5s (intervalo 1s): detecta queda silenciosa do IP do proxy
-                                ConfigurarKeepAlive(upstream.Client, 5000, 1000);
+                                    // TCP Keep-Alive após 20s ocioso (intervalo 5s): detecta queda sem derrubar por micro-oscilação
+                                    ConfigurarKeepAlive(upstream.Client, 20000, 5000);
 
-                                NetworkStream fluxoUpstream = upstream.GetStream();
-                                await ClienteSocks5.ConectarAsync(fluxoUpstream, proxy, conexao.IpDestino, conexao.PortaDestino, ctConn).ConfigureAwait(false);
+                                    NetworkStream fluxoUpstream = upstream.GetStream();
+                                    await ClienteSocks5.ConectarAsync(fluxoUpstream, proxy, conexao.IpDestino, conexao.PortaDestino, ctConn).ConfigureAwait(false);
+                                }
+                                catch (Exception)
+                                {
+                                    if (connectTimeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+                                        throw new TimeoutException("Timeout conectando ao proxy " + proxy.Chave);
+                                    throw;
+                                }
                             }
 
                             conexao.Estado = "ativa";
@@ -221,7 +230,7 @@ namespace GProxy.Motor
                     catch (Exception ex)
                     {
                         CortarConexaoCliente(cliente);
-                        if (instancia.Viva && !ctGlobal.IsCancellationRequested)
+                        if (instancia.Viva && !ct.IsCancellationRequested && !ctGlobal.IsCancellationRequested)
                         {
                             conexao.Estado = "erro";
                             Interlocked.Increment(ref instancia.Falhas);
@@ -283,10 +292,7 @@ namespace GProxy.Motor
                     {
                         if (Volatile.Read(ref clienteFechou[0]) == 0)
                         {
-                            if (Interlocked.Read(ref conexao.Recebidos) == 0 && Interlocked.Read(ref conexao.Enviados) > 0)
-                                erroUpstream[0] = "Proxy encerrou a conexão sem resposta";
-                            else
-                                Volatile.Write(ref upstreamEncerrou[0], 1);
+                            Volatile.Write(ref upstreamEncerrou[0], 1);
                         }
                         break;
                     }

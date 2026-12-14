@@ -238,6 +238,10 @@ namespace GProxy.Modelos
 
     internal sealed class Instancia
     {
+        private readonly object _travaCts = new object();
+        private CancellationTokenSource _cts = new CancellationTokenSource();
+        private List<CancellationTokenSource> _ctsAntigos;
+
         public uint Pid { get; set; }
         public uint PidRaiz { get; set; }
         public string NomeExe { get; set; }
@@ -247,12 +251,55 @@ namespace GProxy.Modelos
         public IntPtr HandleProcesso { get; set; }
         public FaixaIp[] FaixasPassthrough { get; set; }
         public bool JaEstavaAberto { get; set; }
-        public readonly CancellationTokenSource Cts = new CancellationTokenSource();
 
         public int ConexoesAtivas;
         public int Falhas;
         public volatile bool Viva = true;
         public volatile bool BloquearTrafego;
         public string UltimoErro = "";
+
+        public CancellationToken ObterTokenAtivo()
+        {
+            lock (_travaCts)
+            {
+                return _cts.Token;
+            }
+        }
+
+        public void CancelarConexoesAtivas()
+        {
+            lock (_travaCts)
+            {
+                try { _cts.Cancel(); } catch { }
+            }
+        }
+
+        public void RenovarCts()
+        {
+            lock (_travaCts)
+            {
+                if (!Viva || !_cts.IsCancellationRequested) return;
+                if (_ctsAntigos == null) _ctsAntigos = new List<CancellationTokenSource>();
+                _ctsAntigos.Add(_cts);
+                _cts = new CancellationTokenSource();
+            }
+        }
+
+        public void DescartarCts()
+        {
+            lock (_travaCts)
+            {
+                try { _cts.Cancel(); } catch { }
+                try { _cts.Dispose(); } catch { }
+                if (_ctsAntigos != null)
+                {
+                    for (int i = 0; i < _ctsAntigos.Count; i++)
+                    {
+                        try { _ctsAntigos[i].Dispose(); } catch { }
+                    }
+                    _ctsAntigos.Clear();
+                }
+            }
+        }
     }
 }

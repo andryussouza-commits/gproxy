@@ -35,16 +35,25 @@ namespace GProxy.Servicos
                 CancellationToken ct = cts.Token;
                 using (ct.Register(delegate() { try { cliente.Close(); } catch { } }))
                 {
-                    Task connTask = cliente.ConnectAsync(proxy.Host, proxy.Porta);
-                    Task delayTask = Task.Delay(timeoutMs, ct);
-                    Task done = await Task.WhenAny(connTask, delayTask).ConfigureAwait(false);
-                    if (done != connTask)
-                        throw new TimeoutException("Timeout TCP (" + timeoutMs + " ms)");
-                    await connTask.ConfigureAwait(false);
-
-                    using (NetworkStream fluxo = cliente.GetStream())
+                    try
                     {
-                        await ClienteSocks5.NegociarAsync(fluxo, proxy, ct).ConfigureAwait(false);
+                        Task connTask = cliente.ConnectAsync(proxy.Host, proxy.Porta);
+                        Task delayTask = Task.Delay(timeoutMs, ct);
+                        Task done = await Task.WhenAny(connTask, delayTask).ConfigureAwait(false);
+                        if (done != connTask)
+                            throw new TimeoutException("Timeout TCP (" + timeoutMs + " ms)");
+                        await connTask.ConfigureAwait(false);
+
+                        using (NetworkStream fluxo = cliente.GetStream())
+                        {
+                            await ClienteSocks5.NegociarAsync(fluxo, proxy, ct).ConfigureAwait(false);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        if (ct.IsCancellationRequested)
+                            throw new TimeoutException("Timeout handshake (" + timeoutMs + " ms)");
+                        throw;
                     }
                 }
             }

@@ -45,6 +45,7 @@ namespace GProxy.Servicos
         private readonly Dictionary<string, long> _ultimoUsoProxy = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, long> _proxiesCaidosAte = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, long> _proxiesSaudaveisEm = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, byte> _verificacoesProxyEmCurso = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<uint> _pidsFechando = new HashSet<uint>();
 
         private readonly System.Threading.Timer _timerSaude;
@@ -407,25 +408,20 @@ namespace GProxy.Servicos
 
         private void AoUpstreamEncerrarNoMotor(uint pid, ProxyCfg proxy)
         {
-            if (!_cfg.FecharSeFalharOuCair) return;
-            Task.Run(async delegate()
+            if (proxy == null) return;
+            uint pidRaiz = pid;
+            lock (_trava)
             {
-                try
-                {
-                    await TesteProxy.TestarHandshakeAsync(proxy, 3000).ConfigureAwait(false);
-                    _proxiesSaudaveisEm[proxy.Chave] = Kernel32.TickMs();
-                }
-                catch (Exception ex)
-                {
-                    _log("Erro", "Proxy " + proxy.Chave + " desconectou (" + ex.Message + ") -> encerrando clientes.");
-                    MarcarProxyCaido(proxy.Chave);
-                    FecharClientesDoProxy(proxy.Chave, "Proxy desconectou: " + ex.Message);
-                }
-            });
+                Instancia inst;
+                if (_motor.TentarObter(pid, out inst))
+                    pidRaiz = inst.PidRaiz;
+            }
+            VerificarProxyAposFalhaAsync(proxy, pidRaiz, "Proxy encerrou a conexão", _cfg.FecharSeFalharOuCair);
         }
 
         private void AoFalharProxyNoMotor(uint pid, ProxyCfg proxy, string motivo)
         {
+            if (proxy == null) return;
             uint pidRaiz = pid;
             lock (_trava)
             {
@@ -433,15 +429,8 @@ namespace GProxy.Servicos
                 if (_motor.TentarObter(pid, out inst))
                 {
                     pidRaiz = inst.PidRaiz;
-                    inst.UltimoErro = motivo;
-                    if (!_cfg.FecharSeFalharOuCair)
-                    {
-                        foreach (var item in _motor.Instancias)
-                        {
-                            if (item.PidRaiz == pidRaiz)
-                                _motor.BloquearInstancia(item.Pid);
-                        }
-                    }
+                    if (_cfg.FecharSeFalharOuCair)
+                        inst.UltimoErro = motivo;
                 }
             }
 
@@ -450,12 +439,73 @@ namespace GProxy.Servicos
                 _log("Erro", "Proxy " + proxy.Chave + " falhou/caiu (" + motivo + ") -> fechando cliente PID " + pidRaiz);
                 MarcarProxyCaido(proxy.Chave);
                 FecharArvore(pidRaiz, motivo);
+                return;
             }
-            else
+
+            // Modo sem fechar: valida o proxy antes de pausar/bloquear o cliente inteiro por falha de 1 conexão.
+            VerificarProxyAposFalhaAsync(proxy, pidRaiz, motivo, false);
+        }
+
+        private void VerificarProxyAposFalhaAsync(ProxyCfg proxy, uint pidRaizOrigem, string motivo, bool fecharSeCaido)
+        {
+            if (!_verificacoesProxyEmCurso.TryAdd(proxy.Chave, 1))
+                return;
+
+            Task.Run(async delegate()
             {
-                MarcarProxyCaido(proxy.Chave);
-                Avisar();
-            }
+                try
+                {
+                    bool ok = false;
+                    string erro = motivo;
+                    for (int tentativa = 0; tentativa < 2; tentativa++)
+                    {
+                        try
+                        {
+                            await TesteProxy.TestarHandshakeAsync(proxy, 4500).ConfigureAwait(false);
+                            ok = true;
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            erro = ex.Message;
+                        }
+                        if (tentativa == 0)
+                            await Task.Delay(1000).ConfigureAwait(false);
+                    }
+
+                    if (ok)
+                    {
+                        _proxiesSaudaveisEm[proxy.Chave] = Kernel32.TickMs();
+                        long dummy;
+                        _proxiesCaidosAte.TryRemove(proxy.Chave, out dummy);
+                        DesbloquearClientesDoProxy(proxy.Chave);
+                        _log("Aviso", string.Format("Conexão de PID {0} falhou ({1}), mas o proxy {2} segue online — cliente mantido protegido.",
+                            pidRaizOrigem, motivo, proxy.Chave));
+                    }
+                    else
+                    {
+                        MarcarProxyCaido(proxy.Chave);
+                        if (fecharSeCaido)
+                        {
+                            _log("Erro", "Proxy " + proxy.Chave + " desconectou (" + erro + ") -> encerrando clientes.");
+                            FecharClientesDoProxy(proxy.Chave, "Proxy desconectou: " + erro);
+                        }
+                        else
+                        {
+                            BloquearClientesDoProxy(proxy.Chave, "Proxy offline: " + erro);
+                            _log("Aviso", string.Format("Proxy {0} offline ({1}) -> tráfego pausado/bloqueado (sem vazar IP) aguardando recuperação.",
+                                proxy.Chave, erro));
+                            Avisar();
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    byte dummy;
+                    _verificacoesProxyEmCurso.TryRemove(proxy.Chave, out dummy);
+                }
+            });
         }
 
         private void VerificarProxyInicialAsync(uint pidRaiz, ProxyCfg proxy)
@@ -473,15 +523,20 @@ namespace GProxy.Servicos
                     _proxiesSaudaveisEm[proxy.Chave] = Kernel32.TickMs();
                     long dummy;
                     _proxiesCaidosAte.TryRemove(proxy.Chave, out dummy);
+                    DesbloquearClientesDoProxy(proxy.Chave);
                 }
                 catch (Exception ex)
                 {
                     _log("Erro", "Proxy " + proxy.Chave + " não respondeu ao iniciar para PID " + pidRaiz + ": " + ex.Message);
                     MarcarProxyCaido(proxy.Chave);
-                    BloquearClientesDoProxy(proxy.Chave);
+                    BloquearClientesDoProxy(proxy.Chave, "Proxy não conectou: " + ex.Message);
                     if (_cfg.FecharSeFalharOuCair)
                     {
                         FecharClientesDoProxy(proxy.Chave, "Proxy não conectou: " + ex.Message);
+                    }
+                    else
+                    {
+                        Avisar();
                     }
                 }
             });
@@ -489,8 +544,18 @@ namespace GProxy.Servicos
 
         private void VerificarSaudeEmBackground()
         {
-            if (!_cfg.MonitorarSaude) return;
             if (_motor.Instancias.Count == 0) return;
+
+            bool haPausados = false;
+            foreach (var inst in _motor.Instancias)
+            {
+                if (inst.Viva && inst.BloquearTrafego)
+                {
+                    haPausados = true;
+                    break;
+                }
+            }
+            if (!_cfg.MonitorarSaude && !haPausados) return;
             if (Interlocked.CompareExchange(ref _checandoSaude, 1, 0) != 0) return;
 
             Task.Run(async delegate()
@@ -499,19 +564,45 @@ namespace GProxy.Servicos
                 {
                     long intervaloMs = _cfg.IntervaloSaudeSeg * 1000L;
                     var proxiesAtivos = new Dictionary<string, ProxyCfg>(StringComparer.OrdinalIgnoreCase);
+                    var raizesSemProxy = new List<KeyValuePair<uint, List<ProxyCfg>>>();
+
                     lock (_trava)
                     {
                         foreach (var inst in _motor.Instancias)
                         {
-                            if (inst.Viva && inst.ProxyAtual != null && !proxiesAtivos.ContainsKey(inst.ProxyAtual.Chave))
-                                proxiesAtivos[inst.ProxyAtual.Chave] = inst.ProxyAtual;
+                            if (!inst.Viva) continue;
+                            if (inst.ProxyAtual != null)
+                            {
+                                if (!proxiesAtivos.ContainsKey(inst.ProxyAtual.Chave))
+                                    proxiesAtivos[inst.ProxyAtual.Chave] = inst.ProxyAtual;
+                            }
+                            else if (inst.Pid == inst.PidRaiz && inst.BloquearTrafego)
+                            {
+                                RegraCompilada regra;
+                                string nomeExe = inst.NomeExeRaiz ?? inst.NomeExe;
+                                if (_regrasPorExe.TryGetValue(nomeExe, out regra) && regra.Proxies.Count > 0)
+                                    raizesSemProxy.Add(new KeyValuePair<uint, List<ProxyCfg>>(inst.PidRaiz, new List<ProxyCfg>(regra.Proxies)));
+                            }
                         }
                     }
 
                     foreach (var px in proxiesAtivos.Values)
                     {
+                        bool temClienteBloqueadoNoProxy = false;
+                        foreach (var inst in _motor.Instancias)
+                        {
+                            if (inst.Viva && inst.BloquearTrafego && inst.ProxyAtual != null &&
+                                string.Equals(inst.ProxyAtual.Chave, px.Chave, StringComparison.OrdinalIgnoreCase))
+                            {
+                                temClienteBloqueadoNoProxy = true;
+                                break;
+                            }
+                        }
+
                         long ultimoOk;
-                        if (_proxiesSaudaveisEm.TryGetValue(px.Chave, out ultimoOk) && Kernel32.TickMs() - ultimoOk < intervaloMs)
+                        if (!temClienteBloqueadoNoProxy &&
+                            _proxiesSaudaveisEm.TryGetValue(px.Chave, out ultimoOk) &&
+                            Kernel32.TickMs() - ultimoOk < intervaloMs)
                             continue;
 
                         bool ok = false;
@@ -539,16 +630,44 @@ namespace GProxy.Servicos
                             _proxiesSaudaveisEm[px.Chave] = Kernel32.TickMs();
                             long dummy;
                             _proxiesCaidosAte.TryRemove(px.Chave, out dummy);
+                            DesbloquearClientesDoProxy(px.Chave);
                         }
                         else
                         {
-                            _log("Erro", "Monitor de saúde: proxy " + px.Chave + " caiu (" + erro + ").");
+                            bool jaEstavaOffline = ProxyEstaOffline(px.Chave);
                             MarcarProxyCaido(px.Chave);
-                            BloquearClientesDoProxy(px.Chave);
+                            BloquearClientesDoProxy(px.Chave, "Proxy offline: " + erro);
+                            if (!jaEstavaOffline)
+                                _log("Erro", "Monitor de saúde: proxy " + px.Chave + " caiu (" + erro + ").");
                             if (_cfg.FecharSeFalharOuCair)
                             {
                                 FecharClientesDoProxy(px.Chave, "Proxy caiu: " + erro);
                             }
+                            else if (!jaEstavaOffline)
+                            {
+                                Avisar();
+                            }
+                        }
+                    }
+
+                    // Se algum cliente abriu enquanto o proxy estava fora do ar (sem proxy atribuído), tenta reatribuir quando voltar
+                    for (int i = 0; i < raizesSemProxy.Count; i++)
+                    {
+                        uint pidRaiz = raizesSemProxy[i].Key;
+                        List<ProxyCfg> candidatos = raizesSemProxy[i].Value;
+                        for (int j = 0; j < candidatos.Count; j++)
+                        {
+                            var px = candidatos[j];
+                            try
+                            {
+                                await TesteProxy.TestarHandshakeAsync(px, 4500).ConfigureAwait(false);
+                                _proxiesSaudaveisEm[px.Chave] = Kernel32.TickMs();
+                                long dummy;
+                                _proxiesCaidosAte.TryRemove(px.Chave, out dummy);
+                                AtribuirProxyEDesbloquearRaiz(pidRaiz, px);
+                                break;
+                            }
+                            catch { }
                         }
                     }
                 }
@@ -560,15 +679,71 @@ namespace GProxy.Servicos
             });
         }
 
-        private void BloquearClientesDoProxy(string chaveProxy)
+        private void BloquearClientesDoProxy(string chaveProxy, string motivo = null)
         {
             lock (_trava)
             {
                 foreach (var inst in _motor.Instancias)
                 {
-                    if (inst.ProxyAtual != null && string.Equals(inst.ProxyAtual.Chave, chaveProxy, StringComparison.OrdinalIgnoreCase))
-                        _motor.BloquearInstancia(inst.Pid);
+                    if (inst.Viva && inst.ProxyAtual != null &&
+                        string.Equals(inst.ProxyAtual.Chave, chaveProxy, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.IsNullOrEmpty(motivo))
+                            inst.UltimoErro = motivo;
+                        if (!inst.BloquearTrafego)
+                            _motor.BloquearInstancia(inst.Pid);
+                    }
                 }
+            }
+        }
+
+        private void DesbloquearClientesDoProxy(string chaveProxy)
+        {
+            var liberados = new Dictionary<uint, string>();
+            lock (_trava)
+            {
+                foreach (var inst in _motor.Instancias)
+                {
+                    if (inst.Viva && inst.BloquearTrafego && inst.ProxyAtual != null &&
+                        string.Equals(inst.ProxyAtual.Chave, chaveProxy, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (_motor.DesbloquearInstancia(inst.Pid) && !liberados.ContainsKey(inst.PidRaiz))
+                            liberados[inst.PidRaiz] = inst.NomeExeRaiz ?? inst.NomeExe;
+                    }
+                }
+            }
+
+            if (liberados.Count > 0)
+            {
+                foreach (var kv in liberados)
+                {
+                    _log("Info", string.Format("Proxy {0} voltou online -> tráfego de {1} (PID {2}) liberado pelo proxy.",
+                        chaveProxy, kv.Value, kv.Key));
+                }
+                Avisar();
+            }
+        }
+
+        private void AtribuirProxyEDesbloquearRaiz(uint pidRaiz, ProxyCfg proxy)
+        {
+            string nomeExe = null;
+            lock (_trava)
+            {
+                foreach (var inst in _motor.Instancias)
+                {
+                    if (inst.Viva && inst.PidRaiz == pidRaiz)
+                    {
+                        if (_motor.DesbloquearInstancia(inst.Pid, proxy) && nomeExe == null)
+                            nomeExe = inst.NomeExeRaiz ?? inst.NomeExe;
+                    }
+                }
+            }
+
+            if (nomeExe != null)
+            {
+                _log("Info", string.Format("Proxy {0} disponível -> {1} (PID {2}) vinculado e liberado.",
+                    proxy.Chave, nomeExe, pidRaiz));
+                Avisar();
             }
         }
 
@@ -793,7 +968,9 @@ namespace GProxy.Servicos
                         NomeExe = inst.NomeExe + (inst.Pid != inst.PidRaiz ? " (filho)" : ""),
                         ProxyChave = inst.ProxyAtual != null ? inst.ProxyAtual.Chave : "-",
                         JaEstavaAberto = inst.JaEstavaAberto,
-                        Status = ProxyEstaOffline(inst.ProxyAtual != null ? inst.ProxyAtual.Chave : "") ? "Caindo/Offline" : "Protegido"
+                        Status = inst.BloquearTrafego
+                            ? (inst.ProxyAtual == null ? "Bloqueado (sem proxy)" : "Pausado (proxy offline)")
+                            : (ProxyEstaOffline(inst.ProxyAtual != null ? inst.ProxyAtual.Chave : "") ? "Caindo/Offline" : "Protegido")
                     };
                     mapa[inst.PidRaiz] = r;
                 }

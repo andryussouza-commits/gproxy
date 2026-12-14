@@ -144,13 +144,31 @@ namespace GProxy.Motor
             if (_instancias.TryGetValue(pid, out instancia))
             {
                 instancia.BloquearTrafego = true;
-                try { instancia.Cts.Cancel(); } catch { }
+                instancia.CancelarConexoesAtivas();
             }
             foreach (var kv in _conexoes)
             {
                 if (kv.Value.Pid == pid)
                     kv.Value.Bloquear = true;
             }
+        }
+
+        public bool DesbloquearInstancia(uint pid, ProxyCfg novoProxy = null)
+        {
+            Instancia instancia;
+            if (!_instancias.TryGetValue(pid, out instancia) || !instancia.Viva)
+                return false;
+
+            if (novoProxy != null)
+                instancia.ProxyAtual = novoProxy;
+
+            if (instancia.ProxyAtual == null)
+                return false;
+
+            instancia.RenovarCts();
+            instancia.UltimoErro = "";
+            instancia.BloquearTrafego = false;
+            return true;
         }
 
         public void Soltar(uint pid, bool matar)
@@ -160,7 +178,7 @@ namespace GProxy.Motor
 
             instancia.BloquearTrafego = true;
             instancia.Viva = false;
-            try { instancia.Cts.Cancel(); } catch { }
+            instancia.CancelarConexoesAtivas();
             _camadaSocket.DesvincularPortasDoPid(pid);
 
             if (instancia.HandleProcesso != IntPtr.Zero)
@@ -171,7 +189,7 @@ namespace GProxy.Motor
                 }
                 Kernel32.CloseHandle(instancia.HandleProcesso);
             }
-            try { instancia.Cts.Dispose(); } catch { }
+            instancia.DescartarCts();
 
             _camadaSocket.AtualizarFiltro();
             _log("Info", string.Format("{0} (PID {1}) {2}", instancia.Nome, pid, matar ? "fechado" : "saiu"));
@@ -198,12 +216,13 @@ namespace GProxy.Motor
             {
                 instancia.BloquearTrafego = true;
                 instancia.Viva = false;
-                try { instancia.Cts.Cancel(); } catch { }
+                instancia.CancelarConexoesAtivas();
                 if (instancia.HandleProcesso != IntPtr.Zero)
                 {
                     try { Kernel32.TerminateProcess(instancia.HandleProcesso, 1); } catch { }
                     Kernel32.CloseHandle(instancia.HandleProcesso);
                 }
+                instancia.DescartarCts();
             }
             _instancias.Clear();
 
