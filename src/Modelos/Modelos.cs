@@ -225,15 +225,16 @@ namespace GProxy.Modelos
         public uint Pid { get; set; }
         public ushort PortaLocal { get; set; }
         public uint IpLocal;
-        public uint IpDestino;
+        public volatile uint IpDestino;
         public ushort PortaDestino;
         public bool Passthrough;
-        public bool Bloquear;
+        public volatile bool Bloquear;
+        public volatile bool SocketFechado;
         public readonly long CriadaEm = Kernel32.TickMs();
         public long Enviados;
         public long Recebidos;
         public long Marca = Kernel32.TickMs();
-        public string Estado = "novo"; // novo|conectando|ativa|fechada|erro
+        public volatile string Estado = "novo"; // novo|conectando|ativa|fechada|erro
     }
 
     internal sealed class Instancia

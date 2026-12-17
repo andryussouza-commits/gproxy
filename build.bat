@@ -20,6 +20,7 @@ if not exist "%CSC%" (
   /reference:System.Web.Extensions.dll ^
   /resource:src\nativo\WinDivert.dll,nativo.WinDivert.dll ^
   /resource:src\nativo\WinDivert64.sys,nativo.WinDivert64.sys ^
+  src\Properties\AssemblyInfo.cs ^
   src\Program.cs ^
   src\MainForm.cs ^
   src\Interop\Kernel32.cs ^

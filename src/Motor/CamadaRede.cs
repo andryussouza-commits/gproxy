@@ -164,7 +164,7 @@ namespace GProxy.Motor
                     else if (temConexao)
                     {
                         Instancia inst;
-                        if (conexao.Bloquear || !_instancias.TryGetValue(conexao.Pid, out inst) || !inst.Viva || inst.BloquearTrafego || inst.ProxyAtual == null)
+                        if (conexao.Bloquear || !_instancias.TryGetValue(conexao.Pid, out inst) || !inst.Viva || inst.ProxyAtual == null)
                         {
                             conexao.Bloquear = true;
                             continue; // DROP
@@ -173,9 +173,14 @@ namespace GProxy.Motor
                         if (conexao.IpDestino == 0)
                         {
                             conexao.IpLocal = r.IpOrigem;
-                            conexao.IpDestino = r.IpDestino;
                             conexao.PortaDestino = r.PortaDestino;
                             conexao.Passthrough = EhPassthrough(conexao.Pid, r.IpDestino, r.PortaDestino);
+                            conexao.IpDestino = r.IpDestino;
+                        }
+
+                        if (inst.BloquearTrafego && (conexao.Estado != "ativa" || conexao.Passthrough))
+                        {
+                            continue; // DROP temporário enquanto proxy offline (não fixa Bloquear na conexão nova)
                         }
 
                         deveEnviar = true;
@@ -259,8 +264,8 @@ namespace GProxy.Motor
                         {
                             _log("Erro", "CamadaRede: exceção resposta relay: " + ex.Message);
                         }
-                        continue;
                     }
+                    continue;
                 }
 
                 // 2. Destinos locais/reservados nunca revelam IP público na internet
@@ -274,27 +279,34 @@ namespace GProxy.Motor
                 Conexao conn;
                 if (_conexoes.TryGetValue(portaSrc, out conn))
                 {
-                    if (conn.Estado == "fechada" && ehSynPuro)
+                    if ((conn.Estado == "fechada" || conn.Estado == "erro") && ehSynPuro)
                     {
-                        // Porta foi reutilizada antes da limpeza da entrada fechada
+                        // Porta foi reutilizada antes da limpeza da entrada fechada/erro
                         Conexao removida;
                         _conexoes.TryRemove(portaSrc, out removida);
                     }
                     else
                     {
                         Instancia inst;
-                        if (conn.Bloquear || !_instancias.TryGetValue(conn.Pid, out inst) || !inst.Viva || inst.BloquearTrafego || inst.ProxyAtual == null)
+                        if (conn.Bloquear || !_instancias.TryGetValue(conn.Pid, out inst) || !inst.Viva || inst.ProxyAtual == null)
                         {
                             conn.Bloquear = true;
-                            continue; // DROP: não deixa vazar quando proxy cai ou processo fecha
+                            continue; // DROP: não deixa vazar quando processo fecha ou perde proxy
                         }
 
                         if (conn.IpDestino == 0)
                         {
                             conn.IpLocal = ipSrc;
-                            conn.IpDestino = ipDst;
                             conn.PortaDestino = portaDst;
                             conn.Passthrough = EhPassthrough(conn.Pid, ipDst, portaDst);
+                            conn.IpDestino = ipDst;
+                        }
+
+                        // Se o proxy está temporariamente pausado, bloqueia conexões novas/passthrough,
+                        // mas preserva túneis já estabelecidos no proxy para não derrubar sessões ativas por oscilação.
+                        if (inst.BloquearTrafego && (conn.Estado != "ativa" || conn.Passthrough))
+                        {
+                            continue;
                         }
 
                         if (!conn.Passthrough)

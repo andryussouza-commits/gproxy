@@ -93,10 +93,14 @@ namespace GProxy.Motor
         {
             foreach (var kv in _conexoes)
             {
-                if (kv.Value.Pid == pid && kv.Value.Estado != "fechada")
+                if (kv.Value.Pid == pid)
                 {
-                    kv.Value.Estado = "fechada";
-                    kv.Value.Marca = Kernel32.TickMs();
+                    kv.Value.SocketFechado = true;
+                    if (kv.Value.Estado != "fechada")
+                    {
+                        kv.Value.Estado = "fechada";
+                        kv.Value.Marca = Kernel32.TickMs();
+                    }
                 }
             }
             foreach (var kv in _portasUdpBloqueadas)
@@ -275,7 +279,9 @@ namespace GProxy.Motor
                             Conexao fechada;
                             if (_conexoes.TryGetValue(portaLocal, out fechada) && fechada.Pid == pid)
                             {
-                                fechada.Estado = "fechada";
+                                fechada.SocketFechado = true;
+                                if (fechada.Estado != "erro")
+                                    fechada.Estado = "fechada";
                                 fechada.Marca = Kernel32.TickMs();
                             }
                         }
@@ -307,7 +313,9 @@ namespace GProxy.Motor
 
                             Conexao existente;
                             if (_conexoes.TryGetValue(portaLocal, out existente) && existente.Pid == pid &&
-                                existente.Estado != "fechada" && Kernel32.TickMs() - existente.CriadaEm < 2000)
+                                !existente.SocketFechado &&
+                                existente.Estado != "fechada" && existente.Estado != "erro" &&
+                                Kernel32.TickMs() - existente.CriadaEm < 2000)
                             {
                                 if (bloquear) existente.Bloquear = true;
                                 Avisar(AoResolverTcp);

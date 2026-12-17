@@ -30,6 +30,7 @@ namespace GProxy.Motor
 
         public event Action<uint, ProxyCfg, string> AoFalharProxy;
         public event Action<uint, ProxyCfg> AoUpstreamEncerrar;
+        public event Action<ProxyCfg> AoConfirmarProxySaudavel;
 
         public RelaySocks5(ConcurrentDictionary<uint, Instancia> instancias, ConcurrentDictionary<ushort, Conexao> conexoes, Action<string, string> log)
         {
@@ -154,6 +155,17 @@ namespace GProxy.Motor
                     return;
                 }
 
+                if (conexao.IpDestino == 0 || conexao.PortaDestino == 0)
+                {
+                    for (int i = 0; i < 10 && (conexao.IpDestino == 0 || conexao.PortaDestino == 0); i++)
+                        await Task.Delay(2, ctGlobal).ConfigureAwait(false);
+                    if (conexao.IpDestino == 0 || conexao.PortaDestino == 0)
+                    {
+                        CortarConexaoCliente(cliente);
+                        return;
+                    }
+                }
+
                 conexao.Estado = "conectando";
                 Interlocked.Increment(ref instancia.ConexoesAtivas);
 
@@ -180,11 +192,14 @@ namespace GProxy.Motor
                                         throw new TimeoutException("Timeout conectando ao proxy " + proxy.Chave);
                                     await connectTask.ConfigureAwait(false);
 
-                                    // TCP Keep-Alive após 20s ocioso (intervalo 5s): detecta queda sem derrubar por micro-oscilação
-                                    ConfigurarKeepAlive(upstream.Client, 20000, 5000);
+                                    // TCP Keep-Alive após 45s ocioso (intervalo 10s): mantém túnel sem derrubar por micro-oscilação
+                                    ConfigurarKeepAlive(upstream.Client, 45000, 10000);
 
                                     NetworkStream fluxoUpstream = upstream.GetStream();
                                     await ClienteSocks5.ConectarAsync(fluxoUpstream, proxy, conexao.IpDestino, conexao.PortaDestino, ctConn).ConfigureAwait(false);
+
+                                    Action<ProxyCfg> cbOk = AoConfirmarProxySaudavel;
+                                    if (cbOk != null) cbOk(proxy);
                                 }
                                 catch (Exception)
                                 {
@@ -208,9 +223,30 @@ namespace GProxy.Motor
                                 var erroUpstream = new string[1];
                                 var upstreamEncerrou = new int[1];
 
-                                Task t1 = BombearParaUpstreamAsync(fluxoCliente, fluxoUp, conexao, clienteFechou, ct);
-                                Task t2 = BombearParaClienteAsync(fluxoUp, fluxoCliente, conexao, clienteFechou, erroUpstream, upstreamEncerrou, ct);
-                                await Task.WhenAny(t1, t2).ConfigureAwait(false);
+                                Task t1 = BombearParaUpstreamAsync(cliente, upstream, fluxoCliente, fluxoUp, conexao, clienteFechou, erroUpstream, ct);
+                                Task t2 = BombearParaClienteAsync(cliente, fluxoUp, fluxoCliente, conexao, clienteFechou, erroUpstream, upstreamEncerrou, ct);
+                                Task primeira = await Task.WhenAny(t1, t2).ConfigureAwait(false);
+
+                                if (erroUpstream[0] == null)
+                                {
+                                    if (primeira == t1)
+                                    {
+                                        // Cliente fechou envio (half-close): aguarda o servidor terminar de responder
+                                        await t2.ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        // Servidor fechou envio: aguarda brevemente enquanto inativo sem vazar sockets em CloseWait
+                                        while (!t1.IsCompleted && erroUpstream[0] == null)
+                                        {
+                                            long envAntes = Interlocked.Read(ref conexao.Enviados);
+                                            Task delayDrain = Task.Delay(3000, ct);
+                                            Task fimDrain = await Task.WhenAny(t1, delayDrain).ConfigureAwait(false);
+                                            if (fimDrain == t1 || Interlocked.Read(ref conexao.Enviados) == envAntes)
+                                                break;
+                                        }
+                                    }
+                                }
 
                                 if (erroUpstream[0] != null && instancia.Viva && !ct.IsCancellationRequested)
                                 {
@@ -218,8 +254,13 @@ namespace GProxy.Motor
                                     throw new IOException(erroUpstream[0]);
                                 }
 
-                                // Se o proxy fechou o túnel antes do cliente fechar, verifica imediatamente a saúde do proxy
-                                if (Volatile.Read(ref upstreamEncerrou[0]) == 1 && Volatile.Read(ref clienteFechou[0]) == 0 && instancia.Viva && !ct.IsCancellationRequested)
+                                // Só sinaliza possível queda se o proxy fechou antes de entregar qualquer byte de resposta
+                                if (Volatile.Read(ref upstreamEncerrou[0]) == 1 &&
+                                    Volatile.Read(ref clienteFechou[0]) == 0 &&
+                                    Interlocked.Read(ref conexao.Recebidos) == 0 &&
+                                    Interlocked.Read(ref conexao.Enviados) > 0 &&
+                                    instancia.Viva &&
+                                    !ct.IsCancellationRequested)
                                 {
                                     Action<uint, ProxyCfg> cbEnc = AoUpstreamEncerrar;
                                     if (cbEnc != null) cbEnc(instancia.Pid, proxy);
@@ -252,27 +293,45 @@ namespace GProxy.Motor
             }
         }
 
-        private async Task BombearParaUpstreamAsync(NetworkStream origemCliente, NetworkStream destinoProxy, Conexao conexao, int[] clienteFechou, CancellationToken ct)
+        private async Task BombearParaUpstreamAsync(TcpClient cliente, TcpClient upstream, NetworkStream origemCliente, NetworkStream destinoProxy, Conexao conexao, int[] clienteFechou, string[] erroUpstream, CancellationToken ct)
         {
             byte[] buffer = AlugarBuffer();
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    int n = await origemCliente.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
-                    if (n == 0)
+                    int n;
+                    try
+                    {
+                        n = await origemCliente.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                    }
+                    catch
                     {
                         Volatile.Write(ref clienteFechou[0], 1);
                         break;
                     }
-                    await destinoProxy.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
+
+                    if (n == 0)
+                    {
+                        Volatile.Write(ref clienteFechou[0], 1);
+                        try { upstream.Client.Shutdown(SocketShutdown.Send); } catch { }
+                        break;
+                    }
+
+                    try
+                    {
+                        await destinoProxy.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!ct.IsCancellationRequested && Volatile.Read(ref clienteFechou[0]) == 0)
+                            erroUpstream[0] = "Conexão com o proxy caiu: " + ex.Message;
+                        break;
+                    }
+
                     Interlocked.Add(ref conexao.Enviados, n);
                     conexao.Marca = Kernel32.TickMs();
                 }
-            }
-            catch
-            {
-                Volatile.Write(ref clienteFechou[0], 1);
             }
             finally
             {
@@ -280,32 +339,45 @@ namespace GProxy.Motor
             }
         }
 
-        private async Task BombearParaClienteAsync(NetworkStream origemProxy, NetworkStream destinoCliente, Conexao conexao, int[] clienteFechou, string[] erroUpstream, int[] upstreamEncerrou, CancellationToken ct)
+        private async Task BombearParaClienteAsync(TcpClient cliente, NetworkStream origemProxy, NetworkStream destinoCliente, Conexao conexao, int[] clienteFechou, string[] erroUpstream, int[] upstreamEncerrou, CancellationToken ct)
         {
             byte[] buffer = AlugarBuffer();
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    int n = await origemProxy.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                    int n;
+                    try
+                    {
+                        n = await origemProxy.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (Volatile.Read(ref clienteFechou[0]) == 0 && !ct.IsCancellationRequested)
+                            erroUpstream[0] = "Conexão com o proxy caiu: " + ex.Message;
+                        break;
+                    }
+
                     if (n == 0)
                     {
                         if (Volatile.Read(ref clienteFechou[0]) == 0)
-                        {
                             Volatile.Write(ref upstreamEncerrou[0], 1);
-                        }
+                        try { cliente.Client.Shutdown(SocketShutdown.Send); } catch { }
                         break;
                     }
-                    await destinoCliente.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
+
+                    try
+                    {
+                        await destinoCliente.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        Volatile.Write(ref clienteFechou[0], 1);
+                        break;
+                    }
+
                     Interlocked.Add(ref conexao.Recebidos, n);
                     conexao.Marca = Kernel32.TickMs();
-                }
-            }
-            catch (Exception ex)
-            {
-                if (Volatile.Read(ref clienteFechou[0]) == 0 && !ct.IsCancellationRequested)
-                {
-                    erroUpstream[0] = "Conexão com o proxy caiu: " + ex.Message;
                 }
             }
             finally

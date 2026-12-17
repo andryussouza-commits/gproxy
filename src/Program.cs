@@ -10,6 +10,8 @@ namespace GProxy
 {
     internal static class Program
     {
+        public const string Versao = "1.0.2";
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -29,6 +31,7 @@ namespace GProxy
                 }
 
                 var log = new Telemetria(Path.Combine(Configuracao.PastaDoExe, "GProxy.log"));
+                log.Registrar("Info", "GProxy v" + Versao + " iniciado.");
 
                 Configuracao cfg;
                 try

@@ -12,6 +12,7 @@ namespace GProxy.Motor
     internal sealed class MotorProxy : IDisposable
     {
         private const long GracaFechamentoMs = 3000;
+        private const long GracaSemSocketCloseMs = 300000;
 
         private readonly ConcurrentDictionary<uint, Instancia> _instancias = new ConcurrentDictionary<uint, Instancia>();
         private readonly ConcurrentDictionary<ushort, Conexao> _conexoes = new ConcurrentDictionary<ushort, Conexao>();
@@ -25,6 +26,7 @@ namespace GProxy.Motor
 
         public event Action<uint, ProxyCfg, string> AoFalharProxy;
         public event Action<uint, ProxyCfg> AoUpstreamEncerrar;
+        public event Action<ProxyCfg> AoConfirmarProxySaudavel;
 
         public Func<uint, bool> GarantirAlvo
         {
@@ -49,6 +51,11 @@ namespace GProxy.Motor
             {
                 Action<uint, ProxyCfg> cb = AoUpstreamEncerrar;
                 if (cb != null) cb(pid, px);
+            };
+            _relay.AoConfirmarProxySaudavel += delegate(ProxyCfg px)
+            {
+                Action<ProxyCfg> cb = AoConfirmarProxySaudavel;
+                if (cb != null) cb(px);
             };
             _relay.Iniciar();
 
@@ -138,18 +145,22 @@ namespace GProxy.Motor
             return instancia;
         }
 
-        public void BloquearInstancia(uint pid)
+        public void BloquearInstancia(uint pid, bool cancelarAtivas = true)
         {
             Instancia instancia;
             if (_instancias.TryGetValue(pid, out instancia))
             {
                 instancia.BloquearTrafego = true;
-                instancia.CancelarConexoesAtivas();
+                if (cancelarAtivas)
+                    instancia.CancelarConexoesAtivas();
             }
-            foreach (var kv in _conexoes)
+            if (cancelarAtivas)
             {
-                if (kv.Value.Pid == pid)
-                    kv.Value.Bloquear = true;
+                foreach (var kv in _conexoes)
+                {
+                    if (kv.Value.Pid == pid)
+                        kv.Value.Bloquear = true;
+                }
             }
         }
 
@@ -200,7 +211,11 @@ namespace GProxy.Motor
             long agora = Kernel32.TickMs();
             foreach (var kv in _conexoes)
             {
-                if (kv.Value.Estado == "fechada" && agora - kv.Value.Marca > GracaFechamentoMs)
+                string estado = kv.Value.Estado;
+                if (estado != "fechada" && estado != "erro") continue;
+
+                long idade = agora - kv.Value.Marca;
+                if ((kv.Value.SocketFechado && idade > GracaFechamentoMs) || idade > GracaSemSocketCloseMs)
                 {
                     Conexao removida;
                     _conexoes.TryRemove(kv.Key, out removida);

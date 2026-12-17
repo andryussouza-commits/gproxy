@@ -52,7 +52,7 @@ namespace GProxy
             _controlador = controlador;
             _log = log;
 
-            Text = "GProxy - Proxy Automático Leve";
+            Text = "GProxy v" + Program.Versao + " - Proxy Automático Leve";
             Size = new Size(960, 660);
             MinimumSize = new Size(800, 540);
             StartPosition = FormStartPosition.CenterScreen;
@@ -65,7 +65,7 @@ namespace GProxy
             var pnlTopo = new Panel { Dock = DockStyle.Top, Height = 44, Width = ClientSize.Width, BackColor = CorPainel, Padding = new Padding(12, 8, 12, 8) };
             var lblTitulo = new Label
             {
-                Text = "GProxy",
+                Text = "GProxy v" + Program.Versao,
                 Font = new Font("Segoe UI", 12F, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
@@ -76,7 +76,7 @@ namespace GProxy
                 Text = "Ativo",
                 ForeColor = CorVerde,
                 AutoSize = true,
-                Location = new Point(92, 14)
+                Location = new Point(12 + lblTitulo.PreferredWidth + 14, 14)
             };
 
             var btnBandeja = CriarBotao("Minimizar p/ Bandeja", CorInput, 140);
@@ -317,7 +317,7 @@ namespace GProxy
 
             _tray = new NotifyIcon
             {
-                Text = "GProxy - Ativo",
+                Text = "GProxy v" + Program.Versao + " - Ativo",
                 Icon = Icon ?? SystemIcons.Shield,
                 Visible = true,
                 ContextMenuStrip = menuTray
@@ -715,7 +715,7 @@ namespace GProxy
             long memMb = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
             _lblStatus.Text = string.Format("Ativo · {0} cliente(s) · {1} regra(s) · {2} MB RAM",
                 clientes.Count, _cfg.Regras.Count, memMb);
-            _tray.Text = string.Format("GProxy - {0} cliente(s)", clientes.Count);
+            _tray.Text = string.Format("GProxy v{0} - {1} cliente(s)", Program.Versao, clientes.Count);
 
             var sb = new System.Text.StringBuilder(clientes.Count * 40);
             for (int i = 0; i < clientes.Count; i++)
